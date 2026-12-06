@@ -77,10 +77,37 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'PromptOnSecureDesktop' -Value 0 -Force
           Write-Host "User: RDP | Password: 12345"
 
-      - name: Install Tailscale
+      - name: Install Tailscale (latest stable)
         shell: powershell
         run: |
-          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $ErrorActionPreference = 'Stop'
+
+          # 1) Ask GitHub for the latest stable release (pre-releases excluded)
+          $version = $null
+          try {
+            $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/tailscale/tailscale/releases/latest' `
+              -Headers @{ 'User-Agent' = 'gh-actions'; 'Accept' = 'application/vnd.github+json' } `
+              -TimeoutSec 30
+            $version = $rel.tag_name.TrimStart('v')
+            Write-Host "Latest stable Tailscale version: $version"
+          } catch {
+            Write-Warning "GitHub API failed ($($_.Exception.Message)); falling back to pkgs.tailscale.com"
+          }
+
+          # 2) Fallback: read the stable package index
+          if (-not $version) {
+            $index = Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/' -UseBasicParsing -TimeoutSec 30
+            $versions = [regex]::Matches($index.Content, 'tailscale-setup-(\d+\.\d+\.\d+)-amd64\.msi') |
+              ForEach-Object { [version]$_.Groups[1].Value } |
+              Sort-Object -Unique
+            if ($versions) { $version = $versions[-1].ToString() }
+          }
+
+          if (-not $version) { throw 'Could not determine the latest Tailscale version' }
+
+          # 3) Download and install that exact version
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-$version-amd64.msi"
+          Write-Host "Downloading $url"
           Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\ts.msi" -UseBasicParsing
           Start-Process msiexec.exe -ArgumentList "/i","`"$env:TEMP\ts.msi`"","/quiet","/norestart" -Wait
           Remove-Item "$env:TEMP\ts.msi" -Force

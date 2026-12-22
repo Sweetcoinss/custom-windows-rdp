@@ -1,0 +1,24 @@
+name: Build PSP Game
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: pspdev/psp-ubuntu:latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build EBOOT.PBP
+        working-directory: psp-game
+        run: make
+
+      - name: Upload PSP game
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeBreakout-PSP
+          path: psp-game/EBOOT.PBP

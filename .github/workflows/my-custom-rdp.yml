@@ -361,7 +361,7 @@ jobs:
           }
           Write-Host "Single tool deployed: Fix-DeepSeek.bat (Clean Desktop)" -ForegroundColor Green
 
-      - name: Deploy Proxy Tools to Desktop
+      - name: Deploy ProxyManager App to Desktop
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
@@ -373,13 +373,6 @@ jobs:
           )
           foreach ($f in $destFolders) {
             New-Item -ItemType Directory -Path $f -Force -ErrorAction SilentlyContinue | Out-Null
-          }
-          $batPath = Join-Path $workspace "scripts\Start-Proxy.bat"
-          if (Test-Path $batPath) {
-            foreach ($f in $destFolders) {
-              try { Copy-Item $batPath "$f\Start-Proxy.bat" -Force -ErrorAction SilentlyContinue } catch {}
-            }
-            Write-Host "Proxy launcher deployed: Start-Proxy.bat (asks for your token at runtime)"
           }
           $srcPath = Join-Path $workspace "proxy-app\ProxyManager.cs"
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"

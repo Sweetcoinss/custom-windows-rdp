@@ -23,7 +23,9 @@ public class MainForm : Form
     private ListBox lstProxies;
     private ListBox lstPending;
     private Label lblStatus;
-    private Button btnRenew;
+    private Button btnConnect, btnDisconnect;
+    private Label lblState;
+    private bool isConnected = false;
     private Timer timer;
     private bool refreshing = false;
 
@@ -45,7 +47,7 @@ public class MainForm : Form
     public MainForm()
     {
         Text = "Proxy Manager - مدير البروكسي العالمي";
-        ClientSize = new Size(780, 600);
+        ClientSize = new Size(780, 660);
         Font = new Font("Segoe UI", 11);
         StartPosition = FormStartPosition.CenterScreen;
 
@@ -69,16 +71,26 @@ public class MainForm : Form
         txtToken.Size = new Size(620, 25);
         Controls.Add(txtToken);
 
+        lblState = new Label();
+        lblState.Text = "غير متصل";
+        lblState.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        lblState.BackColor = Color.Firebrick;
+        lblState.ForeColor = Color.White;
+        lblState.TextAlign = ContentAlignment.MiddleCenter;
+        lblState.Location = new Point(20, 92);
+        lblState.Size = new Size(735, 45);
+        Controls.Add(lblState);
+
         Label lblList = new Label();
         lblList.Text = "البروكسيات النشطة:";
         lblList.Font = new Font("Segoe UI", 11, FontStyle.Bold);
         lblList.ForeColor = Color.DarkGreen;
-        lblList.Location = new Point(20, 95);
+        lblList.Location = new Point(20, 150);
         lblList.Size = new Size(400, 25);
         Controls.Add(lblList);
 
         lstProxies = new ListBox();
-        lstProxies.Location = new Point(20, 122);
+        lstProxies.Location = new Point(20, 177);
         lstProxies.Size = new Size(735, 130);
         Controls.Add(lstProxies);
 
@@ -86,28 +98,37 @@ public class MainForm : Form
         lblPending.Text = "قادمون في الطريق (قيد الإنشاء - غادي يظهرو قريباً):";
         lblPending.Font = new Font("Segoe UI", 11, FontStyle.Bold);
         lblPending.ForeColor = Color.DarkOrange;
-        lblPending.Location = new Point(20, 262);
+        lblPending.Location = new Point(20, 317);
         lblPending.Size = new Size(600, 25);
         Controls.Add(lblPending);
 
         lstPending = new ListBox();
-        lstPending.Location = new Point(20, 290);
+        lstPending.Location = new Point(20, 342);
         lstPending.Size = new Size(735, 110);
         Controls.Add(lstPending);
 
-        btnRenew = new Button();
-        btnRenew.Text = "تجديد البروكسي";
-        btnRenew.Font = new Font("Segoe UI", 16, FontStyle.Bold);
-        btnRenew.Location = new Point(20, 420);
-        btnRenew.Size = new Size(735, 60);
-        btnRenew.BackColor = Color.LightSteelBlue;
-        btnRenew.Click += new EventHandler(OnRenew);
-        Controls.Add(btnRenew);
+        btnConnect = new Button();
+        btnConnect.Text = "اتصال";
+        btnConnect.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        btnConnect.Location = new Point(20, 465);
+        btnConnect.Size = new Size(360, 55);
+        btnConnect.BackColor = Color.LightGreen;
+        btnConnect.Click += new EventHandler(OnConnectBtn);
+        Controls.Add(btnConnect);
+
+        btnDisconnect = new Button();
+        btnDisconnect.Text = "قطع الاتصال";
+        btnDisconnect.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        btnDisconnect.Location = new Point(395, 465);
+        btnDisconnect.Size = new Size(360, 55);
+        btnDisconnect.BackColor = Color.LightCoral;
+        btnDisconnect.Click += new EventHandler(OnDisconnectBtn);
+        Controls.Add(btnDisconnect);
 
         lblStatus = new Label();
         lblStatus.Text = "الصق GitHub Token ديالك في الخانة أعلاه باش يخدم التطبيق - من بعد الزر الكبير كيجدد البروكسي بالكامل";
-        lblStatus.Location = new Point(20, 500);
-        lblStatus.Size = new Size(735, 80);
+        lblStatus.Location = new Point(20, 535);
+        lblStatus.Size = new Size(735, 100);
         lblStatus.ForeColor = Color.DarkBlue;
         Controls.Add(lblStatus);
 
@@ -164,6 +185,43 @@ public class MainForm : Form
         req.ContentLength = body.Length;
         using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
         using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse()) { }
+    }
+
+    private void UpdateStateDisplay()
+    {
+        if (lblState == null) return;
+        if (renewInProgress && !isConnected)
+        {
+            lblState.Text = "جاري الاتصال...";
+            lblState.BackColor = Color.DarkOrange;
+            return;
+        }
+        if (isConnected)
+        {
+            lblState.Text = "متصل";
+            lblState.BackColor = Color.MediumSeaGreen;
+        }
+        else
+        {
+            lblState.Text = "غير متصل";
+            lblState.BackColor = Color.Firebrick;
+        }
+    }
+
+    private string ReadSystemProxy()
+    {
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\InternetSettings"))
+            {
+                if (key == null) return "";
+                object en = key.GetValue("ProxyEnable");
+                object srv = key.GetValue("ProxyServer");
+                if (en != null && (int)en == 1 && srv != null) return srv.ToString();
+            }
+        }
+        catch { }
+        return "";
     }
 
     private void RefreshList()
@@ -251,6 +309,9 @@ public class MainForm : Form
 
             if (lstProxies.Items.Count > 0) lstProxies.SelectedIndex = 0;
 
+            isConnected = (activeItem != null && ReadSystemProxy() == activeItem.Host + ":" + activeItem.Port);
+            UpdateStateDisplay();
+
             // الاتصال التلقائي ملي البروكسي الجديد يولي نشط أثناء التجديد
             if (renewInProgress && activeItem != null && renewTargetRunId != "" && activeRunId == renewTargetRunId)
             {
@@ -300,6 +361,8 @@ public class MainForm : Form
                 key.SetValue("ProxyOverride", "localhost;127.*;10.*;172.16.*;192.168.*;<local>");
             }
             NotifyProxyChanged();
+            isConnected = true;
+            UpdateStateDisplay();
         }
         catch (Exception ex)
         {
@@ -338,8 +401,42 @@ public class MainForm : Form
         catch { }
     }
 
-    private void OnRenew(object sender, EventArgs e)
+    private void OnDisconnectBtn(object sender, EventArgs e)
     {
+        try
+        {
+            Cursor = Cursors.WaitCursor;
+            if (inProgressRunIds.Count == 0) RefreshList();
+            int ok = 0;
+            List<string> targets = new List<string>(inProgressRunIds);
+            foreach (string runId in targets)
+            {
+                try
+                {
+                    ApiPost("https://api.github.com/repos/" + OwnerRepo + "/actions/runs/" + runId + "/cancel");
+                    ok++;
+                }
+                catch { }
+            }
+            ClearSystemProxy();
+            renewInProgress = false;
+            renewTargetRunId = "";
+            isConnected = false;
+            UpdateStateDisplay();
+            SetStatus("تم قطع الاتصال وإلغاء " + ok + " Workflow شغال - الحالة: غير متصل");
+            Cursor = Cursors.Default;
+            RefreshList();
+        }
+        catch (Exception ex) { SetStatus("خطأ في قطع الاتصال: " + ex.Message); Cursor = Cursors.Default; }
+    }
+
+    private void OnConnectBtn(object sender, EventArgs e)
+    {
+        if (isConnected)
+        {
+            SetStatus("انت متصل بالفعل");
+            return;
+        }
         try
         {
             Cursor = Cursors.WaitCursor;

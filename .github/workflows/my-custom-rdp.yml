@@ -209,6 +209,7 @@ jobs:
       - name: Install Rtl Terminal
         shell: powershell
         run: |
+          $ProgressPreference = 'SilentlyContinue'
           $release = Invoke-RestMethod `
             -Uri "https://api.github.com/repos/mirbehnam/RtlTerminal/releases/latest" `
             -Headers @{ "User-Agent" = "github-actions"; "Accept" = "application/vnd.github+json" }
@@ -217,8 +218,16 @@ jobs:
             Select-Object -First 1
           if (-not $asset) { throw "No x64 installer found" }
           $setup = Join-Path $env:TEMP $asset.name
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $setup -UseBasicParsing
+          Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size/1MB,1)) MB)"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & curl.exe --fail --location --silent --show-error --retry 3 --retry-delay 2 --output $setup $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "RtlTerminal download failed (curl exit $LASTEXITCODE)" }
+          $sw.Stop()
+          Write-Host "Downloaded in $([math]::Round($sw.Elapsed.TotalSeconds,1))s"
+          $sw.Restart()
           Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -Wait
+          $sw.Stop()
+          Write-Host "Install finished in $([math]::Round($sw.Elapsed.TotalSeconds,1))s"
           Remove-Item $setup -Force
           Write-Host "Rtl Terminal $($release.tag_name) installed."
 

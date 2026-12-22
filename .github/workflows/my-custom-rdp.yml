@@ -81,13 +81,25 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $index = Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/' -UseBasicParsing -TimeoutSec 30
           $ver = ([regex]::Matches($index.Content, 'tailscale-setup-(\d+\.\d+\.\d+)-amd64\.msi') | ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Unique)[-1].ToString()
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-$ver-amd64.msi"
+          $msi = "$env:TEMP\ts.msi"
           Write-Host "Downloading $url"
-          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\ts.msi" -UseBasicParsing
-          Start-Process msiexec.exe -ArgumentList "/i","`"$env:TEMP\ts.msi`"","/quiet","/norestart" -Wait
-          Remove-Item "$env:TEMP\ts.msi" -Force
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & curl.exe --fail --location --silent --show-error --retry 3 --retry-delay 2 --output $msi $url
+          if ($LASTEXITCODE -ne 0) { throw "Tailscale download failed (curl exit $LASTEXITCODE)" }
+          $sw.Stop()
+          $seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+          $sizeMB = [math]::Round((Get-Item -LiteralPath $msi).Length / 1MB, 1)
+          $speed = if ($seconds -gt 0) { [math]::Round($sizeMB / $seconds, 2) } else { 0 }
+          Write-Host "Downloaded $sizeMB MB in $seconds s ($speed MB/s)"
+          $sw.Restart()
+          Start-Process msiexec.exe -ArgumentList "/i","`"$msi`"","/quiet","/norestart" -Wait
+          $sw.Stop()
+          Write-Host "Install finished in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
+          Remove-Item $msi -Force
           Write-Host "Tailscale installed: $(& "$env:ProgramFiles\Tailscale\tailscale.exe" version)"
 
       - name: Connect Tailscale

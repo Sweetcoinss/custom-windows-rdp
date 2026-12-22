@@ -1,0 +1,43 @@
+name: Test Tailscale Download
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  test-download:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download Tailscale MSI (curl.exe, timed)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $index = Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/' -UseBasicParsing -TimeoutSec 30
+          $ver = ([regex]::Matches($index.Content, 'tailscale-setup-(\d+\.\d+\.\d+)-amd64\.msi') | ForEach-Object { [version]$_.Groups[1].Value } | Sort-Object -Unique)[-1].ToString()
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-$ver-amd64.msi"
+          $msi = "$env:TEMP\ts-test.msi"
+          Write-Host "Version: $ver"
+          Write-Host "Downloading $url"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & curl.exe --fail --location --silent --show-error --retry 3 --retry-delay 2 --output $msi $url
+          if ($LASTEXITCODE -ne 0) { throw "curl download failed (exit $LASTEXITCODE)" }
+          $sw.Stop()
+          $seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+          $sizeMB = [math]::Round((Get-Item -LiteralPath $msi).Length / 1MB, 1)
+          $speed = if ($seconds -gt 0) { [math]::Round($sizeMB / $seconds, 2) } else { 0 }
+          Write-Host ">>> DOWNLOAD_RESULT: $sizeMB MB in $seconds s ($speed MB/s) version=$ver"
+          if ($sizeMB -lt 10) { throw "Downloaded file too small: $sizeMB MB" }
+
+      - name: Install Tailscale MSI (timed)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = "$env:TEMP\ts-test.msi"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          Start-Process msiexec.exe -ArgumentList "/i","`"$msi`"","/quiet","/norestart" -Wait
+          $sw.Stop()
+          Write-Host ">>> INSTALL_RESULT: $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
+          Write-Host "Tailscale installed: $(& "$env:ProgramFiles\Tailscale\tailscale.exe" version)"
+          Remove-Item $msi -Force

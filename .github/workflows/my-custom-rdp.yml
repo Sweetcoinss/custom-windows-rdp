@@ -77,6 +77,16 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'PromptOnSecureDesktop' -Value 0 -Force
           Write-Host "User: RDP | Password: 12345"
 
+          # Lighten first RDP logon: stop Defender scan storms on tool paths + disable search indexing
+          try { Add-MpPreference -ExclusionPath "C:\npm\prefix" -ErrorAction SilentlyContinue } catch {}
+          try { Add-MpPreference -ExclusionPath "$env:TEMP" -ErrorAction SilentlyContinue } catch {}
+          try { Add-MpPreference -ExclusionPath "$env:ProgramFiles\Tailscale" -ErrorAction SilentlyContinue } catch {}
+          Set-Service -Name WSearch -StartupType Disabled -ErrorAction SilentlyContinue
+          Stop-Service -Name WSearch -Force -ErrorAction SilentlyContinue
+          # Pagefile fully system-managed (avoid "temporary paging file" warning)
+          try { $cs = Get-CimInstance Win32_ComputerSystem; Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$true} } catch {}
+          Write-Host "Performance tweaks applied: Defender exclusions (npm/temp/tailscale), WSearch disabled, pagefile auto."
+
       - name: Install Tailscale (latest stable)
         shell: powershell
         run: |
@@ -122,8 +132,11 @@ jobs:
           Write-Host "RDP Host:     $ip"
           Write-Host "RDP User:     RDP"
           Write-Host "RDP Pass:     12345"
-          Write-Host "Public IP:    $publicIp (via WARP)"
+          Write-Host "Public IP:    $publicIp"
           Write-Host "==========================================" -ForegroundColor Green
+          Write-Host ""
+          Write-Host "Tailscale status (direct vs relay):"
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" status
 
       - name: Persist Tailscale Connection (Auto-Reconnect on Restart)
         shell: powershell

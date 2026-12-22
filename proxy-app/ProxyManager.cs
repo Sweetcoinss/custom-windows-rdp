@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -18,64 +19,140 @@ public class ProxyItem
     public override string ToString() { return Display; }
 }
 
-// لوحة رسوم متحركة: رادار/مؤشر حركة حسب الحالة
-public class RadarPanel : Control
+// زر على شكل Pill مع حالات لونية (عادي/مرور/ضغط)
+public class PillButton : Button
+{
+    public Color FillColor = Color.FromArgb(249, 115, 22);
+    private bool hover = false;
+    private bool pressed = false;
+    public PillButton()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        UseVisualStyleBackColor = false;
+        BackColor = Color.FromArgb(248, 248, 250);
+        ForeColor = Color.White;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    private static Color Shift(Color c, int d)
+    {
+        return Color.FromArgb(Math.Max(0, Math.Min(255, c.R + d)), Math.Max(0, Math.Min(255, c.G + d)), Math.Max(0, Math.Min(255, c.B + d)));
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs me) { pressed = true; Invalidate(); base.OnMouseDown(me); }
+    protected override void OnMouseUp(MouseEventArgs me) { pressed = false; Invalidate(); base.OnMouseUp(me); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color fill = FillColor;
+        if (!Enabled) fill = Shift(fill, 60);
+        else if (pressed) fill = Shift(fill, -30);
+        else if (hover) fill = Shift(fill, 25);
+        int r = Height / 2;
+        using (GraphicsPath path = new GraphicsPath())
+        {
+            path.AddArc(0, 0, r * 2, r * 2, 90, 180);
+            path.AddArc(Width - r * 2, 0, r * 2, r * 2, -90, 180);
+            path.CloseFigure();
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+        }
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, ForeColor,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
+// لوحة السحابة المتحركة: نقاط حول السحابة + علامة حسب الحالة
+public class CloudPanel : Control
 {
     public int Phase = 0;
     public int Mode = 0; // 0 = غير متصل، 1 = جاري الاتصال، 2 = متصل
-    public RadarPanel()
+    private static readonly float[][] Dots = new float[][] {
+        new float[]{-125,-48}, new float[]{-98,-72}, new float[]{-145,-8}, new float[]{-108,38},
+        new float[]{-72,66}, new float[]{-28,84}, new float[]{122,-56}, new float[]{96,-76},
+        new float[]{142,-4}, new float[]{112,46}, new float[]{72,72}, new float[]{32,86}
+    };
+    public CloudPanel()
     {
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(38, 44, 58);
+        BackColor = Color.FromArgb(248, 248, 250);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        int cx = 52;
+        int cx = Width / 2;
         int cy = Height / 2;
+
+        Color outline = Mode == 2 ? Color.FromArgb(46, 160, 90) : (Mode == 1 ? Color.FromArgb(249, 115, 22) : Color.FromArgb(90, 95, 105));
+        Color fill = Mode == 2 ? Color.FromArgb(232, 248, 240) : (Mode == 1 ? Color.FromArgb(255, 244, 230) : Color.White);
+
+        // النقاط حول السحابة
+        double rot = Mode == 1 ? Phase * 0.03 : 0.0;
+        double cr = Math.Cos(rot), sr = Math.Sin(rot);
+        for (int i = 0; i < Dots.Length; i++)
+        {
+            double dx = Dots[i][0], dy = Dots[i][1];
+            if (Mode == 1) { double nx = dx * cr - dy * sr; double ny = dx * sr + dy * cr; dx = nx; dy = ny; }
+            else dy += Math.Sin(Phase * 0.06 + i * 1.3) * 3.0;
+            Color dc;
+            if (Mode == 2) dc = Color.FromArgb(80, 200, 140);
+            else if (Mode == 1) dc = Color.FromArgb(249, 140, 40);
+            else dc = (i % 4 == 0) ? Color.FromArgb(220, 70, 70) : (i % 4 == 1 ? Color.FromArgb(150, 155, 165) : (i % 4 == 2 ? Color.FromArgb(245, 180, 180) : Color.FromArgb(110, 115, 125)));
+            int rr = 3 + (i % 3);
+            using (SolidBrush b = new SolidBrush(dc))
+                g.FillEllipse(b, (float)(cx + dx - rr), (float)(cy + dy - rr), rr * 2, rr * 2);
+        }
+
+        // جسم السحابة (Spline مغلق)
+        float[] rel = new float[] {
+            0.14f,0.76f, 0.12f,0.58f, 0.20f,0.40f, 0.34f,0.28f, 0.46f,0.10f, 0.60f,0.08f,
+            0.72f,0.18f, 0.82f,0.36f, 0.88f,0.58f, 0.82f,0.76f, 0.64f,0.82f, 0.34f,0.82f
+        };
+        PointF[] pts = new PointF[rel.Length / 2];
+        float bx = cx - 110, by = cy - 58;
+        for (int i = 0; i < pts.Length; i++) pts[i] = new PointF(bx + rel[i * 2] * 220f, by + rel[i * 2 + 1] * 116f);
+        using (GraphicsPath path = new GraphicsPath())
+        {
+            PointF[] closed = new PointF[pts.Length + 1];
+            Array.Copy(pts, closed, pts.Length);
+            closed[pts.Length] = pts[0];
+            path.AddCurve(closed, 0.5f);
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+            using (Pen p = new Pen(outline, 5)) { p.LineJoin = LineJoin.Round; g.DrawPath(p, path); }
+        }
+
+        // العلامة الداخلية
         if (Mode == 2)
         {
-            for (int i = 0; i < 3; i++)
+            using (Pen p = new Pen(Color.FromArgb(34, 160, 90), 7))
             {
-                int r = ((Phase * 2 + i * 28) % 84);
-                if (r < 4) continue;
-                int alpha = 200 - r * 2;
-                if (alpha < 12) alpha = 12;
-                using (Pen p = new Pen(Color.FromArgb(alpha, 60, 220, 140), 3))
-                    g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                PointF[] chk = new PointF[] { new PointF(cx - 22, cy + 1), new PointF(cx - 7, cy + 16), new PointF(cx + 24, cy - 18) };
+                g.DrawLines(p, chk);
             }
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(60, 220, 140)))
-                g.FillEllipse(b, cx - 8, cy - 8, 16, 16);
         }
         else if (Mode == 1)
         {
-            using (Pen p = new Pen(Color.FromArgb(255, 170, 60), 5))
+            using (Pen p = new Pen(Color.FromArgb(249, 115, 22), 6))
             {
-                int start = (Phase * 15) % 360;
-                g.DrawArc(p, cx - 30, cy - 30, 60, 60, start, 270);
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                int start = (Phase * 12) % 360;
+                g.DrawArc(p, cx - 24, cy - 24, 48, 48, start, 270);
             }
-            double pulse = 0.5 + 0.5 * Math.Sin(Phase * 0.3);
-            int rr = (int)(6 + 4 * pulse);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 170, 60)))
-                g.FillEllipse(b, cx - rr, cy - rr, rr * 2, rr * 2);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(249, 115, 22)))
+                g.FillEllipse(b, cx - 5, cy - 5, 10, 10);
         }
         else
         {
-            using (Pen p = new Pen(Color.FromArgb(120, 130, 145), 2))
+            using (Pen p = new Pen(Color.FromArgb(70, 75, 85), 5))
             {
-                int[] radii = new int[] { 18, 34, 50 };
-                foreach (int r in radii) g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLine(p, cx - 14, cy - 14, cx + 14, cy + 14);
+                g.DrawLine(p, cx + 14, cy - 14, cx - 14, cy + 14);
             }
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(120, 130, 145)))
-                g.FillEllipse(b, cx - 6, cy - 6, 12, 12);
-        }
-        using (Pen lp = new Pen(Color.FromArgb(70, 80, 100), 2))
-        {
-            g.DrawLine(lp, 125, cy - 16, Width - 30, cy - 16);
-            g.DrawLine(lp, 125, cy, Width - 60, cy);
-            g.DrawLine(lp, 125, cy + 16, Width - 30, cy + 16);
         }
     }
 }
@@ -83,11 +160,11 @@ public class RadarPanel : Control
 public class MainForm : Form
 {
     private TextBox txtToken;
-    private Label lblState;
+    private Label lblState, lblSub;
     private Label lblActiveHost, lblActiveExit, lblActiveUpdated;
     private Label lblStatus;
-    private Button btnConnect, btnDisconnect;
-    private RadarPanel radar;
+    private PillButton btnMain;
+    private CloudPanel cloud;
     private Timer timer;
     private Timer animTimer;
     private int animPhase = 0;
@@ -100,14 +177,13 @@ public class MainForm : Form
     private const string ProxyPass = "s5GDLKrzLax8r829Bt2K";
     // ملاحظة: ماكاينش Token مضمن في التطبيق - المستخدم كيلصق التوكن ديالو بنفسو ملي يفتح التطبيق
 
-    private Color cBtnConnect = Color.FromArgb(34, 160, 90);
-    private Color cBtnDisconnect = Color.FromArgb(200, 60, 60);
-
     private List<string> inProgressRunIds = new List<string>();
     private List<string> cancelledRunIds = new List<string>();
     private string latestRunId = "";
     private bool renewInProgress = false;
     private string renewTargetRunId = "";
+    private string opencodeSyncedProxy = "";
+    private bool opencodeBusy = false;
 
     [DllImport("wininet.dll", SetLastError = true)]
     private static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
@@ -116,109 +192,75 @@ public class MainForm : Form
 
     public MainForm()
     {
-        Text = "Proxy Manager - مدير البروكسي العالمي";
-        ClientSize = new Size(780, 580);
+        Text = "Proxy Manager";
+        ClientSize = new Size(560, 640);
         Font = new Font("Segoe UI", 11);
-        BackColor = C(32, 36, 46);
-        ForeColor = Color.White;
+        BackColor = C(248, 248, 250);
+        ForeColor = C(33, 37, 41);
         StartPosition = FormStartPosition.CenterScreen;
         Opacity = 0.0;
 
-        Label lblTitle = new Label();
-        lblTitle.Text = "مدير البروكسي العالمي";
-        lblTitle.Font = new Font("Segoe UI", 18, FontStyle.Bold);
-        lblTitle.ForeColor = Color.White;
-        lblTitle.Location = new Point(20, 12);
-        lblTitle.Size = new Size(720, 38);
-        Controls.Add(lblTitle);
-
         Label lblTok = new Label();
-        lblTok.Text = "GitHub Token:";
-        lblTok.ForeColor = C(180, 190, 205);
-        lblTok.Location = new Point(20, 58);
-        lblTok.Size = new Size(110, 25);
+        lblTok.Text = "GitHub Token";
+        lblTok.Font = new Font("Segoe UI", 10, FontStyle.Bold);
+        lblTok.ForeColor = C(120, 128, 140);
+        lblTok.Location = new Point(20, 14);
+        lblTok.Size = new Size(300, 22);
         Controls.Add(lblTok);
 
         txtToken = new TextBox();
         txtToken.Text = "";
         txtToken.UseSystemPasswordChar = true;
-        txtToken.BackColor = C(45, 52, 68);
-        txtToken.ForeColor = Color.White;
+        txtToken.BackColor = Color.White;
+        txtToken.ForeColor = C(33, 37, 41);
         txtToken.BorderStyle = BorderStyle.FixedSingle;
-        txtToken.Location = new Point(135, 56);
-        txtToken.Size = new Size(620, 26);
+        txtToken.Location = new Point(20, 38);
+        txtToken.Size = new Size(520, 28);
         Controls.Add(txtToken);
+
+        cloud = new CloudPanel();
+        cloud.Location = new Point(20, 78);
+        cloud.Size = new Size(520, 205);
+        Controls.Add(cloud);
 
         lblState = new Label();
         lblState.Text = "غير متصل";
-        lblState.Font = new Font("Segoe UI", 17, FontStyle.Bold);
-        lblState.BackColor = Color.Firebrick;
-        lblState.ForeColor = Color.White;
+        lblState.Font = new Font("Segoe UI", 26, FontStyle.Bold);
+        lblState.ForeColor = C(33, 37, 41);
         lblState.TextAlign = ContentAlignment.MiddleCenter;
-        lblState.Location = new Point(20, 92);
-        lblState.Size = new Size(735, 48);
+        lblState.Location = new Point(20, 292);
+        lblState.Size = new Size(520, 42);
         Controls.Add(lblState);
 
-        radar = new RadarPanel();
-        radar.Location = new Point(20, 150);
-        radar.Size = new Size(735, 90);
-        Controls.Add(radar);
+        lblSub = new Label();
+        lblSub.Text = "الإنترنت ديالك ماشي خاص";
+        lblSub.Font = new Font("Segoe UI", 13);
+        lblSub.ForeColor = C(130, 138, 150);
+        lblSub.TextAlign = ContentAlignment.MiddleCenter;
+        lblSub.Location = new Point(20, 336);
+        lblSub.Size = new Size(520, 30);
+        Controls.Add(lblSub);
 
-        Panel card = new Panel();
-        card.BackColor = C(38, 44, 58);
-        card.Location = new Point(20, 252);
-        card.Size = new Size(735, 115);
-        Controls.Add(card);
+        btnMain = new PillButton();
+        btnMain.Text = "اتصال";
+        btnMain.Font = new Font("Segoe UI", 15, FontStyle.Bold);
+        btnMain.FillColor = C(249, 115, 22);
+        btnMain.Location = new Point(160, 378);
+        btnMain.Size = new Size(240, 54);
+        btnMain.Click += new EventHandler(OnMainBtn);
+        Controls.Add(btnMain);
 
-        Label lblCardTitle = new Label();
-        lblCardTitle.Text = "البروكسي النشط";
-        lblCardTitle.Font = new Font("Segoe UI", 11, FontStyle.Bold);
-        lblCardTitle.ForeColor = C(120, 200, 255);
-        lblCardTitle.Location = new Point(15, 10);
-        lblCardTitle.Size = new Size(400, 25);
-        card.Controls.Add(lblCardTitle);
-
-        lblActiveHost = new Label();
-        lblActiveHost.Text = "لا يوجد بروكسي نشط";
-        lblActiveHost.Font = new Font("Consolas", 14, FontStyle.Bold);
-        lblActiveHost.ForeColor = Color.White;
-        lblActiveHost.Location = new Point(15, 38);
-        lblActiveHost.Size = new Size(705, 28);
-        card.Controls.Add(lblActiveHost);
-
-        lblActiveExit = new Label();
-        lblActiveExit.Text = "";
-        lblActiveExit.Font = new Font("Segoe UI", 11);
-        lblActiveExit.ForeColor = C(170, 220, 180);
-        lblActiveExit.Location = new Point(15, 70);
-        lblActiveExit.Size = new Size(705, 25);
-        card.Controls.Add(lblActiveExit);
-
-        lblActiveUpdated = new Label();
-        lblActiveUpdated.Text = "";
-        lblActiveUpdated.Font = new Font("Segoe UI", 10);
-        lblActiveUpdated.ForeColor = C(150, 160, 175);
-        lblActiveUpdated.Location = new Point(15, 92);
-        lblActiveUpdated.Size = new Size(705, 22);
-        card.Controls.Add(lblActiveUpdated);
-
-        btnConnect = MakeButton("اتصال", cBtnConnect);
-        btnConnect.Location = new Point(20, 382);
-        btnConnect.Size = new Size(360, 55);
-        btnConnect.Click += new EventHandler(OnConnectBtn);
-        Controls.Add(btnConnect);
-
-        btnDisconnect = MakeButton("قطع الاتصال", cBtnDisconnect);
-        btnDisconnect.Location = new Point(395, 382);
-        btnDisconnect.Size = new Size(360, 55);
-        btnDisconnect.Click += new EventHandler(OnDisconnectBtn);
-        Controls.Add(btnDisconnect);
+        lblActiveHost = CenterLabel("", new Font("Consolas", 12, FontStyle.Bold), C(33, 37, 41), 102, 452, 26);
+        lblActiveExit = CenterLabel("", new Font("Segoe UI", 11), C(34, 160, 90), 20, 480, 24);
+        lblActiveUpdated = CenterLabel("", new Font("Segoe UI", 10), C(150, 158, 170), 20, 504, 22);
 
         lblStatus = new Label();
-        lblStatus.Text = "الصق GitHub Token ديالك في الخانة أعلاه باش يخدم التطبيق";
-        lblStatus.ForeColor = C(180, 190, 205);
-        lblStatus.Location = new Point(20, 450);
-        lblStatus.Size = new Size(735, 110);
+        lblStatus.Text = "الصق التوكن ديالك في الخانة أعلاه باش يخدم التطبيق";
+        lblStatus.Font = new Font("Segoe UI", 10);
+        lblStatus.ForeColor = C(150, 158, 170);
+        lblStatus.TextAlign = ContentAlignment.MiddleCenter;
+        lblStatus.Location = new Point(20, 538);
+        lblStatus.Size = new Size(520, 85);
         Controls.Add(lblStatus);
 
         timer = new Timer();
@@ -234,37 +276,30 @@ public class MainForm : Form
         this.Shown += new EventHandler(OnShown);
     }
 
-    private Button MakeButton(string text, Color bg)
+    private Label CenterLabel(string text, Font font, Color color, int x, int y, int h)
     {
-        Button b = new Button();
-        b.Text = text;
-        b.Font = new Font("Segoe UI", 16, FontStyle.Bold);
-        b.BackColor = bg;
-        b.ForeColor = Color.White;
-        b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderSize = 0;
-        b.UseVisualStyleBackColor = false;
-        Color hover = Color.FromArgb(Math.Min(255, bg.R + 35), Math.Min(255, bg.G + 35), Math.Min(255, bg.B + 35));
-        b.MouseEnter += delegate { b.BackColor = hover; };
-        b.MouseLeave += delegate { b.BackColor = bg; };
-        return b;
+        Label l = new Label();
+        l.Text = text;
+        l.Font = font;
+        l.ForeColor = color;
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.Location = new Point(x, y);
+        l.Size = new Size(520, h);
+        Controls.Add(l);
+        return l;
     }
 
     private void AnimTick()
     {
         if (Opacity < 1.0) Opacity = Math.Min(1.0, Opacity + 0.08);
         animPhase++;
-        if (radar != null) { radar.Phase = animPhase; radar.Invalidate(); }
-        double t = Math.Sin(animPhase * 0.15);
-        if (renewInProgress && !isConnected)
+        if (cloud != null) { cloud.Phase = animPhase; cloud.Invalidate(); }
+        if (renewInProgress && !isConnected && btnMain != null)
         {
-            int g = (int)(150 + 55 * t);
-            lblState.BackColor = Color.FromArgb(255, g, 40);
-        }
-        else if (isConnected)
-        {
-            int g2 = (int)(175 + 25 * t);
-            lblState.BackColor = Color.FromArgb(30, g2, 95);
+            double t = 0.5 + 0.5 * Math.Sin(animPhase * 0.15);
+            int g = (int)(160 + 60 * t);
+            btnMain.FillColor = Color.FromArgb(255, g, 90);
+            btnMain.Invalidate();
         }
     }
 
@@ -321,22 +356,34 @@ public class MainForm : Form
         if (renewInProgress && !isConnected)
         {
             lblState.Text = "جاري الاتصال...";
-            lblState.BackColor = Color.DarkOrange;
-            if (radar != null) radar.Mode = 1;
+            lblState.ForeColor = C(215, 110, 10);
+            lblSub.Text = "كنشغلو البروكسي وكنتصلو بيه...";
+            if (cloud != null) cloud.Mode = 1;
+            btnMain.Text = "جاري الاتصال...";
+            btnMain.FillColor = C(255, 170, 90);
+            btnMain.Enabled = false;
             return;
         }
+        btnMain.Enabled = true;
         if (isConnected)
         {
             lblState.Text = "متصل";
-            lblState.BackColor = Color.MediumSeaGreen;
-            if (radar != null) radar.Mode = 2;
+            lblState.ForeColor = C(27, 124, 63);
+            lblSub.Text = "الإنترنت ديالك و OpenCode خاص ومحمي";
+            if (cloud != null) cloud.Mode = 2;
+            btnMain.Text = "قطع الاتصال";
+            btnMain.FillColor = C(55, 65, 81);
         }
         else
         {
             lblState.Text = "غير متصل";
-            lblState.BackColor = Color.Firebrick;
-            if (radar != null) radar.Mode = 0;
+            lblState.ForeColor = C(33, 37, 41);
+            lblSub.Text = "الإنترنت ديالك ماشي خاص";
+            if (cloud != null) cloud.Mode = 0;
+            btnMain.Text = "اتصال";
+            btnMain.FillColor = C(249, 115, 22);
         }
+        btnMain.Invalidate();
     }
 
     private string ReadSystemProxy()
@@ -434,6 +481,18 @@ public class MainForm : Form
             isConnected = (activeItem != null && ReadSystemProxy() == activeItem.Host + ":" + activeItem.Port);
             UpdateStateDisplay();
 
+            // مزامنة OpenCode تلقائياً ملي البروكسي نشط (بلا ما نعاودو كل مرة إلا تبدل الendpoint)
+            if (isConnected && activeItem != null)
+            {
+                string wantUrl = "http://" + ProxyUser + ":" + ProxyPass + "@" + activeItem.Host + ":" + activeItem.Port;
+                if (opencodeSyncedProxy != wantUrl && !opencodeBusy && !renewInProgress)
+                {
+                    string ocResult = ApplyProxyToOpenCode(activeItem);
+                    SetStatus(ocResult);
+                    return;
+                }
+            }
+
             if (renewInProgress && activeItem != null && renewTargetRunId != "" && activeRunId == renewTargetRunId)
             {
                 renewInProgress = false;
@@ -442,7 +501,7 @@ public class MainForm : Form
             }
 
             if (renewInProgress)
-                SetStatus("جاري الاتصال: مراقبة Run " + (renewTargetRunId == "" ? "(...)" : renewTargetRunId) + " - غادي نتصل تلقائياً ملي يولي نشط | في الطريق: " + pendingCount + (runErr != "" ? " | خطأ Runs: " + runErr : ""));
+                SetStatus("جاري الاتصال: مراقبة Run " + (renewTargetRunId == "" ? "(...)" : renewTargetRunId) + (runErr != "" ? " | خطأ Runs: " + runErr : ""));
             else if (activeItem == null && pendingCount == 0)
                 SetStatus("لا يوجد بروكسي نشط حالياً - اضغط اتصال | آخر Run: " + runInfo + (runErr != "" ? " | خطأ Runs: " + runErr : ""));
             else if (activeItem == null)
@@ -505,7 +564,116 @@ public class MainForm : Form
         }
         catch (Exception ex) { exitIp = "(فشل الاختبار: " + ex.Message + ")"; }
 
-        SetStatus("تم الاتصال! البروكسي: " + item.Host + ":" + item.Port + " | الخروج: " + exitIp);
+        SetStatus("تم الاتصال! البروكسي: " + item.Host + ":" + item.Port + " | الخروج: " + exitIp + " | تطبيق على OpenCode...");
+        string ocResult = ApplyProxyToOpenCode(item);
+        SetStatus("تم الاتصال! البروكسي: " + item.Host + ":" + item.Port + " | الخروج: " + exitIp + " | " + ocResult);
+    }
+
+    // ---------- OpenCode background service ----------
+    private string FindOpenCodeExe()
+    {
+        List<string> candidates = new List<string>();
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"npm\node_modules\@opencode\cli\bin\opencode.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\opencode\opencode.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"opencode\opencode.exe"));
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathEnv.Split(Path.PathSeparator))
+        {
+            if (String.IsNullOrWhiteSpace(dir)) continue;
+            candidates.Add(Path.Combine(dir.Trim(), "opencode.exe"));
+            candidates.Add(Path.Combine(dir.Trim(), "opencode2.exe"));
+            candidates.Add(Path.Combine(dir.Trim(), @"node_modules\@opencode\cli\bin\opencode.exe"));
+            candidates.Add(Path.Combine(dir.Trim(), "opencode.cmd"));
+            candidates.Add(Path.Combine(dir.Trim(), "opencode2.cmd"));
+        }
+        foreach (string c in candidates)
+        {
+            try { if (File.Exists(c)) return c; } catch { }
+        }
+        return "opencode.exe";
+    }
+
+    private static string QuoteArg(string a)
+    {
+        if (a == null) return "\"\"";
+        if (a.Length == 0) return "\"\"";
+        if (a.IndexOfAny(new char[] { ' ', '"', '\\' }) < 0) return a;
+        return "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    }
+
+    private string RunOpencode(string[] args, int timeoutMs, out int exitCode)
+    {
+        exitCode = -1;
+        string exe = FindOpenCodeExe();
+        ProcessStartInfo psi = new ProcessStartInfo();
+        string ext = Path.GetExtension(exe).ToLowerInvariant();
+        StringBuilder sb = new StringBuilder();
+        foreach (string a in args) { if (sb.Length > 0) sb.Append(' '); sb.Append(QuoteArg(a)); }
+        if (ext == ".cmd" || ext == ".bat")
+        {
+            psi.FileName = "cmd.exe";
+            psi.Arguments = "/c " + QuoteArg(exe) + " " + sb.ToString();
+        }
+        else
+        {
+            psi.FileName = exe;
+            psi.Arguments = sb.ToString();
+        }
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        using (Process p = Process.Start(psi))
+        {
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(); } catch { }
+                throw new Exception("opencode timeout");
+            }
+            exitCode = p.ExitCode;
+            return "";
+        }
+    }
+
+    private string ApplyProxyToOpenCode(ProxyItem item)
+    {
+        if (opencodeBusy) return "OpenCode: مشغول";
+        opencodeBusy = true;
+        try
+        {
+            string url = "http://" + ProxyUser + ":" + ProxyPass + "@" + item.Host + ":" + item.Port;
+            int ec;
+            RunOpencode(new string[] { "service", "set", "env", "HTTP_PROXY", url }, 30000, out ec);
+            RunOpencode(new string[] { "service", "set", "env", "HTTPS_PROXY", url }, 30000, out ec);
+            RunOpencode(new string[] { "service", "set", "env", "NO_PROXY", "localhost,127.0.0.1,::1" }, 30000, out ec);
+            RunOpencode(new string[] { "service", "restart" }, 60000, out ec);
+            opencodeSyncedProxy = url;
+            return "OpenCode: تم تطبيق البروكسي وإعادة التشغيل";
+        }
+        catch (Exception ex)
+        {
+            return "OpenCode: فشل (" + ex.Message + ")";
+        }
+        finally { opencodeBusy = false; }
+    }
+
+    private string ClearProxyFromOpenCode()
+    {
+        if (opencodeBusy) return "OpenCode: مشغول";
+        opencodeBusy = true;
+        try
+        {
+            int ec;
+            RunOpencode(new string[] { "service", "unset", "env", "HTTP_PROXY" }, 30000, out ec);
+            RunOpencode(new string[] { "service", "unset", "env", "HTTPS_PROXY" }, 30000, out ec);
+            RunOpencode(new string[] { "service", "unset", "env", "NO_PROXY" }, 30000, out ec);
+            RunOpencode(new string[] { "service", "restart" }, 60000, out ec);
+            opencodeSyncedProxy = "";
+            return "OpenCode: تحيّد البروكسي ورجع مباشر";
+        }
+        catch (Exception ex)
+        {
+            return "OpenCode: فشل التحييد (" + ex.Message + ")";
+        }
+        finally { opencodeBusy = false; }
     }
 
     private void ClearSystemProxy()
@@ -544,7 +712,9 @@ public class MainForm : Form
             renewTargetRunId = "";
             isConnected = false;
             UpdateStateDisplay();
-            SetStatus("تم قطع الاتصال وإلغاء " + ok + " Workflow شغال - الحالة: غير متصل");
+            SetStatus("تم قطع الاتصال وإلغاء " + ok + " Workflow شغال - تحييد البروكسي من OpenCode...");
+            string ocResult = ClearProxyFromOpenCode();
+            SetStatus("تم قطع الاتصال وإلغاء " + ok + " Workflow شغال - الحالة: غير متصل | " + ocResult);
             Cursor = Cursors.Default;
             RefreshList();
         }
@@ -556,6 +726,12 @@ public class MainForm : Form
         if (isConnected)
         {
             SetStatus("انت متصل بالفعل");
+            return;
+        }
+        if (txtToken.Text.Trim() == "")
+        {
+            SetStatus("الصق التوكن ديالك أولاً في الخانة أعلاه");
+            txtToken.Focus();
             return;
         }
         try
@@ -600,6 +776,13 @@ public class MainForm : Form
             SetStatus("خطأ في الاتصال: " + ex.Message);
             Cursor = Cursors.Default;
         }
+    }
+
+    private void OnMainBtn(object sender, EventArgs e)
+    {
+        if (renewInProgress) return;
+        if (isConnected) OnDisconnectBtn(sender, e);
+        else OnConnectBtn(sender, e);
     }
 
     [STAThread]
